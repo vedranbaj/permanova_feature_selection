@@ -62,3 +62,51 @@ def permanova_z(between, total, shuffled, degrees):
     return (observed_f - shuffled_f.mean(axis=0)) / np.maximum(
         shuffled_f.std(axis=0, ddof=1), 1e-12,
     )
+
+
+def permanova_forward_ranking(X, count, *, pair_data=None):
+    """Add the feature that maximizes the weakest class-pair score at each step."""
+    # Check if pair_data is provided.
+    if pair_data is None:
+        print("Pair data is not provided.")
+        return None
+
+    # Track running [SS_B, SS_T, SS_B_shuffled] totals for each class pair.
+    n_permutations = pair_data[0]["shuffled"].shape[0]
+    totals = [[0.0, 0.0, np.zeros(n_permutations)] for _ in pair_data]
+
+    selected = []
+    # Exclude constant features (range == 0) since they cannot separate classes.
+    eligible = np.ptp(X, axis=0) > 0
+    count = min(count, int(eligible.sum()))
+    if count < 1:
+        raise ValueError("No nonconstant training features are available.")
+
+    # Loop to select features one at a time.
+    for _ in range(count):
+        # Start at +inf to get the minimum z-score in all pairs.
+        score = np.full(X.shape[1], np.inf)
+
+        for pair, (sum_between, sum_total, sum_shuffled) in zip(pair_data, totals):
+            # Add each candidate feature's SS to the already-selected subset's SS.
+            between = pair["between"] + sum_between
+            total = pair["total"] + sum_total
+            shuffled = pair["shuffled"] + sum_shuffled[:, None]
+
+            # Keep the weakest (minimum) class-pair z-score for each candidate feature.
+            z = permanova_z(between, total, shuffled, pair["degrees"])
+            score = np.minimum(score, z)
+
+        # Ignore constant and already selected features, then pick the best candidate.
+        score[~eligible] = -np.inf
+        score[selected] = -np.inf
+        best = int(np.argmax(score))
+        selected.append(best)
+
+        # Update running totals with the chosen feature's sums of squares.
+        for pair, sums in zip(pair_data, totals):
+            sums[0] += pair["between"][best]
+            sums[1] += pair["total"][best]
+            sums[2] += pair["shuffled"][:, best]
+
+    return np.asarray(selected)
